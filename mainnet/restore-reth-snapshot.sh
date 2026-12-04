@@ -12,7 +12,7 @@
 # Requires: curl, shasum (or sha256sum), tar, zstd. aria2c is used when available.
 set -euo pipefail
 
-BASE_URL="https://s3.ap-southeast-1.amazonaws.com/snapshot.mantle.xyz"
+BASE_URL="${BASE_URL:-https://s3.ap-southeast-1.amazonaws.com/snapshot.mantle.xyz}"
 DATA_DIR="${DATA_DIR:-./data/mainnet-reth}"
 WORK_DIR="${WORK_DIR:-./data}"
 MARKER="${DATA_DIR}/.snapshot-restored"
