@@ -28,9 +28,10 @@ services:
     command:
       - -c
       - |
-        # Mainnet reth has no genesis-sync path: refuse to start without a restored snapshot
-        # instead of silently creating an empty datadir.
-        test -d /db/db || { echo "no reth snapshot in ./data/mainnet-reth, see run-node-mainnetv2.md"; exit 1; }
+        # Mainnet reth has no genesis-sync path: refuse to start without a fully restored snapshot
+        # instead of silently creating an empty datadir. The marker is written by
+        # mainnet/restore-reth-snapshot.sh only after checksum verification and extraction succeed.
+        test -f /db/.snapshot-restored || { echo "no complete reth snapshot in ./data/mainnet-reth (missing .snapshot-restored), see run-node-mainnetv2.md"; exit 1; }
         exec op-reth node \
           --chain=mantle-mainnet \
           --datadir=/db \
@@ -59,10 +60,12 @@ services:
     volumes:
       - ./mainnet/secret:/secret/
       - ./data/mainnet-reth:/db/
+    # Direct reth ports are for local diagnostics only and bind to localhost by default
+    # (set BIND_ADDR=0.0.0.0 to expose them). The Engine API (8551) is not published:
+    # op-node reaches it as op-reth:8551 on the Compose network.
     ports:
-      - ${VERIFIER_HTTP_PORT:-8545}:8545
-      - ${VERIFIER_WS_PORT:-8546}:8546
-      - ${VERIFIER_AUTH_PORT:-8551}:8551
+      - ${BIND_ADDR:-127.0.0.1}:${VERIFIER_HTTP_PORT:-8545}:8545
+      - ${BIND_ADDR:-127.0.0.1}:${VERIFIER_WS_PORT:-8546}:8546
     healthcheck:
       <<: *healthcheck
   proxyd:
@@ -89,9 +92,11 @@ services:
         condition: service_healthy
     volumes:
       - ./mainnet/proxyd.toml:/etc/proxyd/proxyd.toml
+    # Binds to localhost by default; set BIND_ADDR=0.0.0.0 (or a specific interface)
+    # to serve other hosts.
     ports:
-      - ${PROXYD_HTTP_PORT:-1545}:8545
-      - ${PROXYD_WS_PORT:-1546}:8546
+      - ${BIND_ADDR:-127.0.0.1}:${PROXYD_HTTP_PORT:-1545}:8545
+      - ${BIND_ADDR:-127.0.0.1}:${PROXYD_WS_PORT:-1546}:8546
   op-node:
     image: mantlenetworkio/mantle-op-node:v1.6.2
     pull_policy: always
@@ -140,4 +145,4 @@ services:
       OP_NODE_P2P_SYNC_REQ_RESP: 'true'
       OP_NODE_L1_BEACON: $L1_BEACON_MAINNET
     ports:
-      - ${NODE_RPC_PORT:-9545}:8545
+      - ${BIND_ADDR:-127.0.0.1}:${NODE_RPC_PORT:-9545}:8545

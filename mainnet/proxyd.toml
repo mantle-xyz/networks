@@ -126,10 +126,18 @@ debug_getRawReceipts = 0
 [backend_groups.fallback_only]
 backends = ["fallback"]
 
+# Stateful filter methods must stay on one backend: a filter created on the public RPC
+# (e.g. eth_newFilter without fromBlock is height-routed there) does not exist on local
+# reth, so a later eth_getFilterChanges would return "filter not found". Keep the whole
+# filter lifecycle local; use eth_getLogs (height-routed in "main") for historical logs.
+[backend_groups.local_only]
+backends = ["local"]
+
 # Mapping of methods to backend groups. Everything op-reth exposes (per its
 # --http.api=web3,eth,debug,txpool,net flag) is whitelisted here and defaults to
 # "main" (local reth, height-routed to fallback for pre-cutoff blocks);
-# eth_getProof always goes to fallback_only (heavier on reth). debug_trace* stays on
+# eth_getProof always goes to fallback_only (heavier on reth); the stateful filter
+# methods (eth_new*Filter / eth_getFilter* / eth_uninstallFilter) go to local_only. debug_trace* stays on
 # "main": the public RPC rejects debug_* ("rpc method is not whitelisted"), so
 # routing it there would only return "no backends available". Nothing is blocked beyond that —
 # if op-reth doesn't support a method it'll error from reth itself, not proxyd.
@@ -165,12 +173,12 @@ eth_getProof = "fallback_only"
 eth_getCode = "main"
 eth_getStorageAt = "main"
 eth_getLogs = "main"
-eth_newFilter = "main"
-eth_newBlockFilter = "main"
-eth_newPendingTransactionFilter = "main"
-eth_getFilterLogs = "main"
-eth_getFilterChanges = "main"
-eth_uninstallFilter = "main"
+eth_newFilter = "local_only"
+eth_newBlockFilter = "local_only"
+eth_newPendingTransactionFilter = "local_only"
+eth_getFilterLogs = "local_only"
+eth_getFilterChanges = "local_only"
+eth_uninstallFilter = "local_only"
 eth_subscribe = "main"
 eth_unsubscribe = "main"
 eth_chainId = "main"
