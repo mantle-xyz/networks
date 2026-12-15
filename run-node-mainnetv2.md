@@ -26,7 +26,8 @@ mkdir -p mainnet/secret
 
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" > mainnet/secret/jwt_secret_txt
 
-cast w n |grep -i "Private Key" |awk -F ": " '{print $2}' |sed 's/0x//' > mainnet/secret/p2p_node_key_txt
+# any random 32-byte hex works as the op-node p2p key
+openssl rand -hex 32 > mainnet/secret/p2p_node_key_txt
 ```
 
 ### Operating the Node
@@ -119,6 +120,79 @@ export L1_RPC_MAINNET='https://rpc.ankr.com/eth'  #please replace
 export L1_BEACON_MAINNET='https://eth-beacon-chain.drpc.org/rest/'  #please replace
 docker-compose -f docker-compose-mainnetv2-upgrade-beacon.yml up -d 
 ```
+
+#### Start a reth-based node (alternative execution client)
+
+If you'd rather run [reth](https://github.com/paradigmxyz/reth) instead of op-geth as the execution client, use `docker-compose-mainnet-reth.yml`. It uses the L1 beacon chain to pull data for the rollup node (same as above), so you need `L1_RPC_MAINNET` and `L1_BEACON_MAINNET` set the same way.
+
+Recommended hardware for the reth node: 16GB+ RAM, 8C+ CPU, 500GB+ SSD. The compressed snapshot is ~55GB.
+
+reth only starts from the official reth snapshot (published weekly) — there's no genesis-sync path. The reth service refuses to start until a restore has **completed**: `mainnet/restore-reth-snapshot.sh` writes `./data/mainnet-reth/.snapshot-restored` only after the download, SHA-256 check and extraction all succeed, and `op-reth` checks for that marker at startup. Restore the snapshot before the first `up -d`:
+
+```sh
+# needs curl, tar, zstd and shasum/sha256sum; uses aria2c for a faster parallel download if installed
+./mainnet/restore-reth-snapshot.sh
+# or pin a specific snapshot: SNAPSHOT_DATE=20261129 ./mainnet/restore-reth-snapshot.sh
+```
+
+The script stops on the first failure (download, checksum mismatch, or extraction) and never leaves a partially restored `./data/mainnet-reth` in place: it extracts into a temporary directory under `./data/` and only moves it into place after extraction succeeds. If it fails, fix the cause, remove any leftover `./data/.mainnet-reth.restore.*` directory, and run it again.
+
+If you restore by hand instead, run the steps with `set -e` and **do not extract if the checksum check fails**:
+
+```sh
+set -euo pipefail
+BASE=https://s3.ap-southeast-1.amazonaws.com/snapshot.mantle.xyz
+DATE=$(curl -fsSL $BASE/current-reth.info)
+curl -fL -C - -o ${DATE}-mainnet-reth.tar.zst $BASE/${DATE}-mainnet-reth.tar.zst
+curl -fsSL $BASE/${DATE}-mainnet-reth.tar.zst.sha256sum | shasum -a 256 --check   # must print OK
+mkdir -p ./data/mainnet-reth.tmp
+tar --use-compress-program=unzstd -xf ${DATE}-mainnet-reth.tar.zst -C ./data/mainnet-reth.tmp
+mv ./data/mainnet-reth.tmp ./data/mainnet-reth
+echo "$DATE restored" > ./data/mainnet-reth/.snapshot-restored
+```
+
+The snapshot unpacks to ~110GB; once the restore has finished you can delete the `.tar.zst` file to free ~55GB.
+
+Then bring the stack up:
+
+```sh
+export L1_RPC_MAINNET='https://rpc.ankr.com/eth'  #please replace
+export L1_BEACON_MAINNET='https://eth-beacon-chain.drpc.org/rest/'  #please replace
+
+docker-compose -f docker-compose-mainnet-reth.yml up -d
+```
+
+`L1_RPC_MAINNET` / `L1_BEACON_MAINNET` must be `export`-ed in the **same shell session** right before `up -d`: if they're missing, docker-compose silently substitutes an empty string and op-node can't sync from L1.
+
+The snapshot is taken weekly (Sunday), so a fresh node starts up to a week behind and catches up at roughly 10-15 blocks/s (about 2.5 hours for 3 days of blocks on an 8-core / SSD machine). Until it has caught up, recent blocks return `null` locally.
+
+**Query through the `proxyd` service, not `op-reth` directly** (`${PROXYD_HTTP_PORT:-1545}` / `${PROXYD_WS_PORT:-1546}` on the host, default `http://localhost:1545`). reth only has chain data from block `87370342` onward (where the official reth snapshot starts), and `eth_getProof` is heavier on reth. `proxyd` forwards both to the public RPC (`rpc.mantle.xyz`) instead of failing locally — see `mainnet/proxyd.toml` for the exact routing rules. Querying `op-reth`'s own port directly (`${VERIFIER_HTTP_PORT:-8545}`) skips this fallback: pre-cutoff blocks come back as `null` / empty.
+
+The fallback has limits worth knowing:
+
+- **HTTP only.** Height-based fallback for historical blocks and the `eth_getProof` forwarding apply to HTTP requests (`:1545`). WebSocket (`:1546`) always stays on local reth, so pre-cutoff queries over WS return `null` / empty.
+- **Don't mix both sides of the cutoff in one HTTP batch.** If a JSON-RPC batch contains requests for blocks above and below `87370342`, the local result for the recent block can succeed while the older request in the same batch returns `null` without falling back. Split such batches.
+- **Filters are local.** `eth_newFilter` / `eth_getFilterChanges` and the other filter methods always run on local reth (a filter must live on the backend that created it), so they only see blocks from `87370342` onward. Use `eth_getLogs` for historical log queries — it falls back to the public RPC for pre-cutoff ranges.
+
+By default every published port (proxyd `:1545`/`:1546`, reth `:8545`/`:8546`, op-node `:9545`) binds to `127.0.0.1` only, and the Engine API (`8551`) is not published at all. To serve other hosts, set `BIND_ADDR` (e.g. `BIND_ADDR=0.0.0.0`) before `up -d` and put your own firewall / auth in front — ideally expose only proxyd.
+
+`debug_trace*` is served by your local reth (native tracers such as `callTracer` / `prestateTracer`, and simple JS tracers). The public RPC does not expose the `debug_*` namespace, so tracing blocks below `87370342` is not available.
+
+Check that it's syncing:
+
+```sh
+# local height (through proxyd) vs. the public RPC
+cast bn --rpc-url http://localhost:1545
+cast bn --rpc-url https://rpc.mantle.xyz
+
+# rollup node sync status; safe_l2 / finalized_l2 may take ~30 minutes to start moving
+cast rpc optimism_syncStatus --rpc-url localhost:9545 | jq .safe_l2.number
+
+# confirm the running image tags (op-reth mantle-v1.6.3, op-node v1.6.2)
+docker-compose -f docker-compose-mainnet-reth.yml images
+```
+
+To stop / restart / view logs, use the same commands as below with `-f docker-compose-mainnet-reth.yml`; the services are `op-reth`, `proxyd` and `op-node`. To restore from a newer snapshot, `down`, `rm -rf ./data/mainnet-reth`, and repeat the download / unzip steps above.
 
 #### Stop
 
