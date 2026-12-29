@@ -9,7 +9,7 @@ x-healthcheck: &healthcheck
 
 services:
   op-geth:
-    image: mantlenetworkio/mantle-op-geth:v1.5.4
+    image: mantlenetworkio/mantle-op-geth:v1.7.0
     deploy:
       resources:
         limits:
@@ -64,7 +64,7 @@ services:
     healthcheck:
       <<: *healthcheck
   op-node:
-    image: mantlenetworkio/mantle-op-node:v1.5.4
+    image: mantlenetworkio/mantle-op-node:v1.7.0
     deploy:
       resources:
         limits:

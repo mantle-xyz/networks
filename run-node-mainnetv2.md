@@ -232,11 +232,21 @@ The available services are:
 > **Note:** When upgrading, please follow the correct update order: update **mantle-op-geth** first, then update **mantle-op-node**. Reversing this order may cause unexpected issues.
 > 
 > ⚠️ **Important for v1.5.4 Upgrade:** When updating to v1.5.4 version, you must ensure that mantle-op-geth starts before mantle-op-node. Failure to follow this order may cause chain fork. If a fork occurs, please rebuild the RPC node by following the full setup instructions in this document.
+>
+> ⚠️ **Important for v1.7.0 Upgrade (Elysium, adapts to L1 Glamsterdam):**
+> - **Upgrade before the mainnet L1 Glamsterdam activation at 2027-01-26 14:40:23 UTC.** Both `mantle-op-geth` and `mantle-op-node` must run `v1.7.0` (`mantlenetworkio/mantle-op-geth:v1.7.0`, `mantlenetworkio/mantle-op-node:v1.7.0`, amd64 + arm64). Nodes still on an older version will stop following the chain after the activation.
+> - **If you run your own L1 (Ethereum) node**, upgrade it to **geth v1.17.12 + lighthouse v9.0.0** (EIP-8560) **before 2027-01-07 06:27 UTC**, and in any case before 2027-01-26. Third-party L1 RPC / beacon providers handle this themselves.
+> - Upgrading directly from `v1.5.4` (or any `v1.6.x`) to `v1.7.0` is supported; no intermediate version is needed. No resync or snapshot is required.
+> - Keep the order: `mantle-op-geth` must be up (healthy) before `mantle-op-node` starts.
+> - `L1_RPC_MAINNET` / `L1_BEACON_MAINNET` must be `export`-ed in the **same shell session** right before `up -d`. If they are missing, docker-compose silently substitutes an empty string and op-node cannot sync from L1.
+> - **docker-compose v1 (1.29.x) users:** recreating an existing container in place (`up -d` without `down` first) fails with `KeyError: 'ContainerConfig'` on these images, leaving `mantle-op-geth` stopped. Always run `down` before `up -d` as shown below, or use Docker Compose v2 (`docker compose ...`).
+> - Give op-geth time to shut down cleanly (archive nodes in particular): use `down -t 300` instead of the default 10-second timeout.
 
 ## 1 Stop historical node
 
 ```
-docker-compose -f docker-compose-mainnetv2-upgrade-da-indexer.yml down
+# give op-geth up to 300s to shut down cleanly; use the compose file your node was started with
+docker-compose -f docker-compose-mainnetv2-upgrade-da-indexer.yml down -t 300
 ```
 
 ## 2 Pull the latest code of this repo
@@ -284,6 +294,25 @@ then start with
 export L1_RPC_MAINNET='https://rpc.ankr.com/eth'  #please replace
 export L1_BEACON_MAINNET='https://eth-beacon-chain.drpc.org/rest/'  #please replace
 docker-compose -f docker-compose-mainnetv2-upgrade-beacon.yml up -d 
+```
+
+### 3.3 Verify the upgrade landed
+
+Confirm the new version is actually running instead of assuming `up -d` succeeded:
+
+```
+docker exec <op-geth container name> geth version        # Version: v1.7.0 / Git Commit: a45c5d3f
+docker exec <op-node container name> op-node --version   # op-node version v1.7.0-95c43e68-...
+```
+
+Then check that the node keeps following the chain (op-geth usually becomes healthy within a few minutes; `safe_l2` / `finalized_l2` keep advancing):
+
+```
+# local head vs. the public RPC
+curl -s -X POST -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' http://127.0.0.1:8545
+curl -s -X POST -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' https://rpc.mantle.xyz
+# rollup node sync status
+curl -s -X POST -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","method":"optimism_syncStatus","params":[],"id":1}' http://127.0.0.1:9545
 ```
 
 ## How To Check If The Deployment Is Successful
